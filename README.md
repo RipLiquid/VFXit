@@ -27,11 +27,35 @@ Use `--resolution 720 --fps 30` to set the starting mode. The webcam negotiates 
 
 ## Try the smoke effect
 
-1. Run VFXit with your webcam. With the preview focused, press `B` and step out of frame before the countdown ends. Wait for **Background captured** in the terminal.
+The badge in the top left of the preview shows the current state and the next shortcut. It appears only in VFXit's preview, so the feed sent to OBS stays clean.
+
+1. Run VFXit with your webcam. With the preview focused, press `B` and step out of frame during the **Capturing** countdown. When the badge returns to **Live** and shows **Space to vanish**, the background is ready.
 2. Sit back down and press `Space`. The smoke covers the switch to the empty-room frame. Press `R` to return to live video, including while the puff is playing.
 3. Capture the background again if the camera moves or the lighting changes. VFXit keeps the background in memory for the current session.
 
 In `--test-pattern` mode, press `Space` immediately to try the effect with a built-in reveal.
+
+## Try live-background vanish
+
+This prototype tracks one person locally with MediaPipe. The smoke hides that person and the room outside their outline stays live. The saved room fills the area they block. Use a fixed camera and steady lighting.
+
+Install the prototype in its own environment. These requirements use MediaPipe's OpenCV build.
+
+```powershell
+python -m venv .venv-live-background
+.\.venv-live-background\Scripts\python.exe -m pip install -r requirements-live-background.txt
+New-Item -ItemType Directory -Force models | Out-Null
+Invoke-WebRequest -Uri 'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task' -OutFile 'models/pose_landmarker_lite.task'
+.\.venv-live-background\Scripts\python.exe vfxit.py --live-background --preview-only --resolution 720 --fps 30
+```
+
+1. Press **B**, step entirely out of frame, and wait for **Background captured** in the terminal. Capture waits for an empty frame after the countdown.
+2. Return to the camera and wait for **Live | Space to vanish**. Put something moving beside you, like a fan, where your body doesn't block it.
+3. Press **Space**. While the badge says **Hidden**, the fan should keep moving. Press **R** to return.
+
+If the tracker loses the subject or detects multiple people during the effect, **Tracking paused** appears and VFXit shows the saved room until it can track one person again. Keep only yourself in the frame for this prototype. If you move the camera, return to live video and capture the room again.
+
+To try the effect without a camera or model, add **`--test-pattern`**. Press **Space** to remove the synthetic subject in the middle while the white bar keeps moving. To send the webcam version to OBS, leave off **`--preview-only`**.
 
 ## Send the feed to a meeting
 

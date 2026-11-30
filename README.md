@@ -59,25 +59,20 @@ To try the effect without a camera or model, add **`--test-pattern`**. Press **S
 
 ## Send the feed to a meeting
 
-1. Install the [OBS Spout2 plug-in](https://github.com/Off-World-Live/obs-spout2-plugin) and start OBS. On dual-GPU systems, use the same graphics adapter for OBS and VFXit.
-2. Start VFXit without `--preview-only`. Add a **Spout2 Capture** source in OBS and select the `VFXit` sender.
-3. If you are using the test pattern, check that the orange strip appears at the top. If it appears at the bottom, restart VFXit with `--flip-spout`.
-4. Match the OBS video resolution and frame rate to the VFXit output. Start **OBS Virtual Camera**, then select it as your camera in the meeting app.
+1. Install the [OBS Spout2 plug-in](https://github.com/Off-World-Live/obs-spout2-plugin). On a dual-GPU PC, run OBS and VFXit on the same GPU.
+2. Start VFXit without `--preview-only`. Add **Spout2 Capture** in OBS and choose the `VFXit` sender. If the test pattern's orange strip appears at the bottom, restart VFXit with `--flip-spout`.
+3. Match the output resolution and frame rate in OBS. Start **OBS Virtual Camera** and select it in your meeting app.
 
-VFXit prints the active GPU, measured camera resolution and frame rate, output frame rate, missed output deadlines, and Spout send errors. In a test call, verify that the other participant sees motion in the live feed, the empty-room reveal, and the immediate return to live video.
+## Fix missing OpenCV on Windows
 
-## Fix `No module named 'cv2'` on Windows
-
-Install the dependencies and launch VFXit with the same Python interpreter inside `.venv`:
+With the standard environment from [Run on Windows](#run-on-windows), use the same interpreter to install and run.
 
 ```powershell
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 .\.venv\Scripts\python.exe vfxit.py --test-pattern --preview-only
 ```
 
-If `.venv` does not exist yet, run `python -m venv .venv` from the repository folder first.
-
-If you launch VFXit with the **Run** button in VS Code, open the Command Palette with `Ctrl+Shift+P`, choose **Python: Select Interpreter**, and select `.venv\Scripts\python.exe`.
+In VS Code, choose **Python: Select Interpreter** and point it at `.venv\Scripts\python.exe`.
 
 ## Pipeline
 

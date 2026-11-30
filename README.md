@@ -35,9 +35,9 @@ In `--test-pattern` mode, press **Space** to try the built-in reveal immediately
 
 ## Try live-background vanish
 
-This prototype tracks one person locally with MediaPipe. The smoke hides that person and the room outside their outline stays live. The saved room fills the area they block. Use a fixed camera and steady lighting.
+This prototype tracks one person. The saved room fills the area they block, while the rest of the webcam feed stays live. Use a fixed camera and steady lighting.
 
-Install the prototype in its own environment. These requirements use MediaPipe's OpenCV build.
+Create a separate `.venv-live-background` environment and use its Python for both the MediaPipe install and the launch.
 
 ```powershell
 python -m venv .venv-live-background
@@ -47,13 +47,9 @@ Invoke-WebRequest -Uri 'https://storage.googleapis.com/mediapipe-models/pose_lan
 .\.venv-live-background\Scripts\python.exe vfxit.py --live-background --preview-only --resolution 720 --fps 30
 ```
 
-1. Press **B**, step entirely out of frame, and wait for **Background captured** in the terminal. Capture waits for an empty frame after the countdown.
-2. Return to the camera and wait for **Live | Space to vanish**. Put something moving beside you, like a fan, where your body doesn't block it.
-3. Press **Space**. While the badge says **Hidden**, the fan should keep moving. Press **R** to return.
+Press **B** and step out until **Background captured**. Return to view, wait for **Space to vanish**, and press **Space**. Motion beside you should continue. Press **R** to return to live video. If tracking loses the subject or sees multiple people, VFXit shows the saved room until one person is tracked again.
 
-If the tracker loses the subject or detects multiple people during the effect, **Tracking paused** appears and VFXit shows the saved room until it can track one person again. Keep only yourself in the frame for this prototype. If you move the camera, return to live video and capture the room again.
-
-To try the effect without a camera or model, add **`--test-pattern`**. Press **Space** to remove the synthetic subject in the middle while the white bar keeps moving. To send the webcam version to OBS, leave off **`--preview-only`**.
+Add `--test-pattern` to check the effect without a camera or model. Remove `--preview-only` to send the webcam version to OBS.
 
 ## Send the feed to a meeting
 

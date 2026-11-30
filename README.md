@@ -27,13 +27,11 @@ Use `--resolution 720 --fps 30` to set the starting mode. The webcam negotiates 
 
 ## Try the smoke effect
 
-The badge in the top left of the preview shows the current state and the next shortcut. It appears only in VFXit's preview, so the feed sent to OBS stays clean.
+1. Start the webcam preview. Focus it, press **B**, and step out of frame for the three-second capture. Wait for **Space to vanish**.
+2. Return to frame and press **Space** to switch to the saved background behind the smoke. Press **R** to return to live video right away.
+3. Recapture if the camera or lighting changes. The saved frame lasts for the current session.
 
-1. Run VFXit with your webcam. With the preview focused, press `B` and step out of frame during the **Capturing** countdown. When the badge returns to **Live** and shows **Space to vanish**, the background is ready.
-2. Sit back down and press `Space`. The smoke covers the switch to the empty-room frame. Press `R` to return to live video, including while the puff is playing.
-3. Capture the background again if the camera moves or the lighting changes. VFXit keeps the background in memory for the current session.
-
-In `--test-pattern` mode, press `Space` immediately to try the effect with a built-in reveal.
+In `--test-pattern` mode, press **Space** to try the built-in reveal immediately. Status badges appear in the preview only.
 
 ## Try live-background vanish
 

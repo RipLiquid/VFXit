@@ -4,15 +4,15 @@ VFXit (Visual Effects Exit) is a Windows desktop project for real-time webcam ef
 
 ## Run on Windows
 
-Use 64-bit Python 3.12 and a graphics driver with OpenGL 3.3 support. From the repository folder in PowerShell, run:
+Start with this test pattern from the repository root in PowerShell. Use 64-bit Python 3.12 and an OpenGL 3.3 graphics driver.
 
 ```powershell
-python -m venv .venv
+py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 .\.venv\Scripts\python.exe vfxit.py --test-pattern --preview-only
 ```
 
-The moving test pattern lets you check the renderer without a webcam or OBS. Omit `--test-pattern` to use your webcam, or add `--camera 1` to try the second camera. Remove `--preview-only` to publish the feed to Spout.
+If the `py` launcher is unavailable, use `python -m venv .venv` with Python 3.12 on your PATH. The pattern needs no camera or OBS. Omit `--test-pattern` for the webcam, add `--camera 1` for the second camera, and omit `--preview-only` to send video through Spout.
 
 | Key in the preview window | Action |
 | --- | --- |

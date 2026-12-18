@@ -1,0 +1,3 @@
+-r requirements-live-background.txt
+Pillow>=10,<14
+cv2-enumerate-cameras==1.4.0

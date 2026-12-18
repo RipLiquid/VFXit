@@ -1,5 +1,6 @@
 .venv/
 .venv-deps/
 .venv-live-background/
+.venv-studio/
 models/
 __pycache__/

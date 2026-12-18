@@ -1,9 +1,11 @@
-"""VFXit GPU camera prototype for Windows."""
+"""VFXit real-time AI webcam effects for Windows."""
 
 import argparse
+import os
 import sys
 from math import ceil
 from pathlib import Path
+from queue import Empty, SimpleQueue
 from threading import Event, Lock, Thread
 from time import perf_counter
 
@@ -32,10 +34,14 @@ COMPOSITE_SHADER = """
 uniform sampler2D camera;
 uniform sampler2D background;
 uniform sampler2D person_mask;
+uniform sampler2D all_people_mask;
+uniform sampler2D reaction_overlay;
 uniform bool have_camera;
 uniform bool test_pattern;
 uniform bool live_background;
 uniform bool mask_ready;
+uniform bool blur_ready;
+uniform bool overlay_ready;
 uniform float camera_aspect;
 uniform float background_aspect;
 uniform float output_aspect;
@@ -55,6 +61,26 @@ vec3 camera_image(sampler2D image, float aspect) {
         return vec3(0.025, 0.035, 0.055);
     }
     return texture(image, p).bgr;
+}
+
+vec3 blur_background(vec3 live) {
+    vec2 p = camera_uv(camera_aspect);
+    if (any(lessThan(p, vec2(0.0))) || any(greaterThan(p, vec2(1.0)))) return live;
+    float person = smoothstep(0.15, 0.60, texture(all_people_mask, p).r);
+    if (person >= 0.99) return live;
+    vec2 spacing = 11.0 / vec2(textureSize(camera, 0));
+    vec3 total = vec3(0.0);
+    float weights = 0.0;
+    for (int y = -2; y <= 2; ++y) {
+        for (int x = -2; x <= 2; ++x) {
+            vec2 q = clamp(p + vec2(x, y) * spacing, vec2(0.0), vec2(1.0));
+            float weight = exp(-0.30 * float(x*x + y*y))
+                           * (1.0 - smoothstep(0.1, 0.4, texture(all_people_mask, q).r));
+            total += texture(camera, q).bgr * weight;
+            weights += weight;
+        }
+    }
+    return mix(weights > 0.001 ? total / weights : live, live, person);
 }
 
 float hash(vec2 cell) {
@@ -86,6 +112,7 @@ void main() {
         }
     } else if (have_camera) {
         live = camera_image(camera, camera_aspect);
+        if (!hidden && blur_ready) live = blur_background(live);
         if (hidden) {
             vec3 saved_room = camera_image(background, background_aspect);
             if (live_background && mask_ready) {
@@ -94,6 +121,13 @@ void main() {
             } else {
                 // Tracking is unavailable. Keep the person hidden using the saved room.
                 live = saved_room;
+            }
+        }
+        if (transition == 0.0 && overlay_ready) {
+            vec2 p = camera_uv(camera_aspect);
+            if (all(greaterThanEqual(p, vec2(0.0))) && all(lessThanEqual(p, vec2(1.0)))) {
+                vec4 reaction = texture(reaction_overlay, p);
+                live = mix(live, reaction.bgr, reaction.a);
             }
         }
     }
@@ -120,6 +154,8 @@ PREVIEW_SHADER = """
 uniform sampler2D output_texture;
 uniform sampler2D status_texture;
 uniform vec2 preview_size;
+uniform bool target_visible;
+uniform vec2 target_position;
 in vec2 uv;
 out vec4 color;
 
@@ -133,6 +169,11 @@ void main() {
         color = texture(status_texture, point);
     } else {
         color = texture(output_texture, uv);
+        if (target_visible) {
+            float radius = length((uv - target_position) * preview_size);
+            float ring = smoothstep(13.0, 14.0, radius) * (1.0 - smoothstep(16.0, 17.0, radius));
+            color.rgb = mix(color.rgb, vec3(0.34, 0.95, 0.66), ring);
+        }
     }
 }
 """
@@ -156,8 +197,9 @@ def preview_status(now, capture_at, transition, background_ready, have_frame,
         return "Starting camera...", (255, 196, 89)
     if background_ready:
         if tracking_ready is False:
-            label = "One person at a time" if people is not None and people > 1 else "Live  |  Step into view"
-            return label, (255, 196, 89)
+            return "Live  |  Step into view", (255, 196, 89)
+        if people is not None and people > 1:
+            return "Live | Tab to select", (104, 224, 157)
         return "Live  |  Space to vanish", (104, 224, 157)
     return "Live  |  B to capture", (104, 224, 157)
 
@@ -173,19 +215,31 @@ def draw_status_badge(label, accent):
 
 
 class Camera:
-    def __init__(self, index, width, height, fps):
+    def __init__(self, index, width, height, fps, backend="auto", identity=None):
         self.stop = Event()
         self.lock = Lock()
         self.latest = (0, None, 0.0, 0.0)
         self.error = None
-        self.worker = Thread(target=self.capture, args=(index, width, height, fps), daemon=True)
+        self.worker = Thread(target=self.capture, args=(index, width, height, fps, backend, identity), daemon=True)
         self.worker.start()
 
-    def capture(self, index, width, height, fps):
+    def capture(self, index, width, height, fps, backend="auto", identity=None):
+        from camera_devices import BACKENDS, resolve_camera
+
         device = None
         try:
-            for backend in (cv2.CAP_DSHOW, cv2.CAP_MSMF):
-                device = cv2.VideoCapture(index, backend)
+            description = f"webcam {index}"
+            if identity is not None:
+                selected = resolve_camera(backend, identity)
+                # The displayed index may have changed since camera detection.
+                index = selected.index
+                description = selected.name
+            if backend == "auto":
+                apis = (cv2.CAP_DSHOW, cv2.CAP_MSMF)
+            else:
+                apis = (BACKENDS[backend],)
+            for api in apis:
+                device = cv2.VideoCapture(index, api)
                 if device.isOpened():
                     device.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
                     device.set(cv2.CAP_PROP_FRAME_WIDTH, width)
@@ -195,11 +249,16 @@ class Camera:
                     if ok and frame is not None and frame.size:
                         break
                 device.release()
+                device = None
             else:
-                self.error = (f"No frames from webcam {index} via DirectShow or Media Foundation. "
-                              "Check Windows camera access, close other camera apps, or use --camera.")
+                if backend == "auto":
+                    method = "DirectShow or Media Foundation"
+                else:
+                    method = "DirectShow" if backend == "dshow" else "Media Foundation"
+                self.error = (f"No frames from {description} via {method}. "
+                              "Check Windows camera access, close other camera apps, or select a different camera.")
                 return
-            print(f"Webcam {index} via {device.getBackendName()}: "
+            print(f"Camera {description} via {device.getBackendName()}: "
                   f"{frame.shape[1]}x{frame.shape[0]}, driver reports "
                   f"{device.get(cv2.CAP_PROP_FPS):g} fps", flush=True)
             frames = 0
@@ -222,8 +281,8 @@ class Camera:
                     if not self.stop.is_set():
                         self.error = "Webcam stopped delivering frames. Check the connection and restart."
                     return
-        except cv2.error as error:
-            self.error = f"Webcam error: {error}"
+        except (cv2.error, RuntimeError, ValueError, KeyError) as error:
+            self.error = f"Camera error: {error}"
         finally:
             if device is not None:
                 device.release()
@@ -243,15 +302,30 @@ def run(args):
 
     camera = None
     tracker = None
+    effects = None
+    hotkeys = None
     sender = None
     window = None
     try:
         live_background = getattr(args, "live_background", False)
-        if live_background and not args.test_pattern:
+        blur_enabled = getattr(args, "background_blur", False)
+        if (live_background or blur_enabled) and not args.test_pattern:
+            from background_model import BackgroundModel
             from person_tracker import PersonTracker
 
             tracker = PersonTracker(args.pose_model)
-            print("Local person tracking active. Test with one person in the frame.", flush=True)
+            plate = BackgroundModel()
+            print("Local person tracking active. Tab cycles the target; Space locks it.", flush=True)
+        if not args.test_pattern and (getattr(args, "reactions", False) or getattr(args, "eye_contact", False)):
+            from frame_effects import FrameEffects
+
+            effects = FrameEffects(args.pose_model.parent, reactions=args.reactions, gaze=args.eye_contact)
+        if getattr(args, "global_hotkeys", False):
+            from global_hotkeys import GlobalHotkeys
+
+            hotkeys = GlobalHotkeys().start()
+            for error in hotkeys.errors:
+                print(f"Hotkey: {error}", flush=True)
 
         glfw.window_hint(glfw.CONTEXT_VERSION_MAJOR, 3)
         glfw.window_hint(glfw.CONTEXT_VERSION_MINOR, 3)
@@ -275,6 +349,11 @@ def run(args):
         background_texture = context.texture((1, 1), 3)
         mask_texture = context.texture((1, 1), 1)
         mask_texture.repeat_x = mask_texture.repeat_y = False
+        people_texture = context.texture((1, 1), 1)
+        people_texture.repeat_x = people_texture.repeat_y = False
+        overlay_texture = context.texture((1, 1), 4)
+        overlay_texture.repeat_x = overlay_texture.repeat_y = False
+        camera_texture.repeat_x = camera_texture.repeat_y = False
         status_texture = context.texture(STATUS_BADGE_SIZE, 3)
         displayed_status = None
         preview["output_texture"].value = 0
@@ -289,10 +368,15 @@ def run(args):
         background_ready = args.test_pattern
         tracked = None
         mask_ready = False
+        blur_ready = False
+        overlay_ready = False
+        visible_since = perf_counter()
         composite["camera"].value = 0
         composite["background"].value = 1
         composite["person_mask"].value = 2
         composite["live_background"].value = live_background
+        composite["all_people_mask"].value = 3
+        composite["reaction_overlay"].value = 4
 
         if not args.preview_only:
             import SpoutGL
@@ -302,10 +386,12 @@ def run(args):
             sender.setAutoShare(False)
             sender.setCPUshare(False)
         if not args.test_pattern:
-            camera = Camera(args.camera, width, height, args.fps)
+            camera = Camera(args.camera, width, height, args.fps,
+                            backend=getattr(args, "camera_backend", "auto"),
+                            identity=getattr(args, "camera_id", None))
 
         def on_key(key_window, key, scancode, action, mods):
-            nonlocal width, height, fps, transition_start, capture_at, empty_since
+            nonlocal width, height, fps, transition_start, capture_at, empty_since, blur_enabled, visible_since, masked_sequence
             if action != glfw.PRESS:
                 return
             if key == glfw.KEY_F1:
@@ -326,21 +412,56 @@ def run(args):
                     print("Wait for the background capture to finish.", flush=True)
                 elif not background_ready:
                     print("Press B to capture the empty room first.", flush=True)
-                elif tracker is not None and (not mask_ready or not tracked.is_current(perf_counter())):
-                    print("Wait until exactly one person is tracked and the badge says Space to vanish.", flush=True)
+                elif live_background and tracker is not None and (
+                        not mask_ready or not tracked.is_current(perf_counter()) or not tracker.lock_target()):
+                    print("Wait for a valid target. Use Tab to select a person.", flush=True)
                 else:
+                    masked_sequence = 0
                     transition_start = perf_counter()
+            elif key == glfw.KEY_TAB and tracker is not None and transition_start is None:
+                tracker.cycle_target()
+            elif key == glfw.KEY_H and tracker is not None:
+                blur_enabled = not blur_enabled
+                print(f"Background blur {'on' if blur_enabled else 'off'}.", flush=True)
+            elif key == glfw.KEY_C and effects is not None and transition_start is None:
+                effects.command("calibrate")
+            elif effects is not None and glfw.KEY_0 <= key <= glfw.KEY_9 and transition_start is None:
+                effects.command(chr(key))
             elif key == glfw.KEY_R:
                 transition_start = None
                 capture_at = None
                 empty_since = None
+                visible_since = perf_counter()
+                masked_sequence = 0
+                if tracker is not None:
+                    tracker.unlock_target()
             elif key == glfw.KEY_ESCAPE:
                 glfw.set_window_should_close(key_window, True)
 
         glfw.set_key_callback(window, on_key)
-        print("F1 resolution | F2 frame rate | B capture background | Space vanish | R return live/cancel capture | Esc quit", flush=True)
+        commands = SimpleQueue()
+        if getattr(args, "control_stdin", False):
+            def receive_commands():
+                pending = b""
+                while True:
+                    chunk = os.read(sys.stdin.fileno(), 256)
+                    if not chunk:
+                        return
+                    pending += chunk
+                    while b"\n" in pending:
+                        line, pending = pending.split(b"\n", 1)
+                        commands.put(line.decode("ascii", errors="ignore").strip())
+            Thread(target=receive_commands, daemon=True).start()
+        command_keys = {"vanish": glfw.KEY_SPACE, "restore": glfw.KEY_R, "capture": glfw.KEY_B,
+                        "select": glfw.KEY_TAB, "blur": glfw.KEY_H, "calibrate": glfw.KEY_C,
+                        "quit": glfw.KEY_ESCAPE, **{str(i): glfw.KEY_0 + i for i in range(10)}}
+        print("F1 resolution | F2 frame rate | B capture | Space vanish | R restore | Tab select | H blur | C calibrate | 0-9 reactions | Esc quit", flush=True)
         start = last_report = deadline = perf_counter()
         sequence = submitted_sequence = masked_sequence = 0
+        refreshed_sequence = effect_sequence = 0
+        uploaded_people_sequence = uploaded_overlay_sequence = None
+        camera_key = None
+        effect_status = ""
         rendered = missed = failed_sends = 0
         input_fps = 0.0
         worst_ms = 0.0
@@ -349,6 +470,17 @@ def run(args):
 
         while not glfw.window_should_close(window):
             glfw.poll_events()
+            if hotkeys is not None:
+                for action in hotkeys.poll():
+                    commands.put(action)
+            while True:
+                try:
+                    command = commands.get_nowait()
+                except Empty:
+                    break
+                key = command_keys.get(command)
+                if key is not None:
+                    on_key(window, key, 0, glfw.PRESS, 0)
             if glfw.window_should_close(window):
                 break
             now = perf_counter()
@@ -370,6 +502,10 @@ def run(args):
                 if camera.error:
                     raise RuntimeError(camera.error)
                 frame_sequence, frame, input_fps, captured_at = camera.snapshot()
+                all_mask = None
+                pose_result = None
+                overlay = None
+                processed = False
                 capture_frame = frame if capture_at is not None and now >= capture_at else None
                 if tracker is not None:
                     if frame_sequence != submitted_sequence:
@@ -379,7 +515,8 @@ def run(args):
                     current = tracked is not None and tracked.is_current(now)
                     capture_frame = None
                     if capture_at is not None and now >= capture_at:
-                        if current and tracked.captured_at >= capture_at and tracked.people == 0:
+                        if (current and tracked.captured_at >= capture_at and tracked.people == 0
+                                and tracked.all_mask is not None):
                             if empty_since is None:
                                 empty_since = tracked.captured_at
                             if tracked.captured_at - empty_since >= EMPTY_ROOM_CONFIRM:
@@ -392,6 +529,9 @@ def run(args):
                     if background_texture.size != (frame_width, frame_height):
                         background_texture.release()
                         background_texture = context.texture((frame_width, frame_height), 3)
+                    if tracker is not None:
+                        capture_frame = plate.capture(capture_frame)
+                        refreshed_sequence = tracked.sequence
                     background_texture.write(memoryview(capture_frame), alignment=1)
                     capture_at = None
                     background_ready = True
@@ -403,9 +543,16 @@ def run(args):
                         background_ready = False
                     mask_ready = (current and tracked.mask is not None
                                   and tracked.frame.shape[1::-1] == background_texture.size)
-                    if transition_start is not None and mask_ready:
+                    if (live_background and background_ready and current
+                            and tracked.sequence != refreshed_sequence and capture_at is None
+                            and (transition_start is None or mask_ready)):
+                        refreshed_sequence = tracked.sequence
+                        refreshed = plate.refresh(tracked.frame, tracked.all_mask)
+                        if refreshed is not None:
+                            background_texture.write(memoryview(refreshed), alignment=1)
+                    if (transition_start is not None and live_background and mask_ready):
                         # Render the frame that produced this mask, even if newer frames are waiting.
-                        frame_sequence, frame = tracked.sequence, tracked.frame
+                        frame_sequence, frame, captured_at = tracked.sequence, tracked.frame, tracked.captured_at
                         if masked_sequence != tracked.sequence:
                             mask_size = tracked.mask.shape[::-1]
                             if mask_texture.size != mask_size:
@@ -414,14 +561,52 @@ def run(args):
                                 mask_texture.repeat_x = mask_texture.repeat_y = False
                             mask_texture.write(memoryview(tracked.mask), alignment=1)
                             masked_sequence = tracked.sequence
+                    elif transition_start is None and current and (blur_enabled or effects is not None):
+                        # Sharing the matched body result also avoids running pose detection twice.
+                        frame_sequence, frame, captured_at = tracked.sequence, tracked.frame, tracked.captured_at
+                        all_mask, pose_result = tracked.all_mask, tracked.pose_result
 
-                if frame_sequence != sequence:
+                if transition_start is None and frame is not None and effects is not None:
+                    if effect_sequence != frame_sequence:
+                        effects.submit(frame_sequence, captured_at, frame, all_mask, pose_result)
+                        effect_sequence = frame_sequence
+                    result = effects.snapshot()
+                    if (result is not None and result.captured_at >= visible_since
+                            and now - result.captured_at <= 0.35):
+                        frame_sequence, frame, all_mask = result.sequence, result.frame, result.all_mask
+                        overlay, processed = result.overlay, True
+                        effect_status = result.status
+
+                blur_ready = blur_enabled and transition_start is None and all_mask is not None
+                if blur_ready and uploaded_people_sequence != frame_sequence:
+                    mask_size = all_mask.shape[::-1]
+                    if people_texture.size != mask_size:
+                        people_texture.release()
+                        people_texture = context.texture(mask_size, 1)
+                        people_texture.repeat_x = people_texture.repeat_y = False
+                    people_texture.write(memoryview(all_mask), alignment=1)
+                    uploaded_people_sequence = frame_sequence
+
+                overlay_ready = transition_start is None and overlay is not None
+                if overlay_ready and uploaded_overlay_sequence != frame_sequence:
+                    overlay_size = (overlay.shape[1], overlay.shape[0])
+                    if overlay_texture.size != overlay_size:
+                        overlay_texture.release()
+                        overlay_texture = context.texture(overlay_size, 4)
+                        overlay_texture.repeat_x = overlay_texture.repeat_y = False
+                    overlay_texture.write(memoryview(overlay), alignment=1)
+                    uploaded_overlay_sequence = frame_sequence
+
+                new_key = (frame_sequence, processed)
+                if frame is not None and new_key != camera_key:
                     frame_size = frame.shape[1::-1]
                     if camera_texture.size != frame_size:
                         camera_texture.release()
                         camera_texture = context.texture(frame_size, 3)
+                        camera_texture.repeat_x = camera_texture.repeat_y = False
                     camera_texture.write(memoryview(frame), alignment=1)
                     sequence = frame_sequence
+                    camera_key = new_key
 
             if output_texture is None or output_texture.size != (width, height):
                 if output_buffer is not None:
@@ -435,7 +620,11 @@ def run(args):
             camera_texture.use(location=0)
             background_texture.use(location=1)
             mask_texture.use(location=2)
+            people_texture.use(location=3)
+            overlay_texture.use(location=4)
             composite["mask_ready"].value = mask_ready
+            composite["blur_ready"].value = blur_ready
+            composite["overlay_ready"].value = overlay_ready
             composite["test_pattern"].value = args.test_pattern
             composite["have_camera"].value = sequence > 0
             composite["camera_aspect"].value = camera_texture.width / camera_texture.height
@@ -445,7 +634,7 @@ def run(args):
             transition = 0.0 if transition_start is None else min(1.0, (now - transition_start) / SMOKE_DURATION)
             status = preview_status(now, capture_at, transition, background_ready,
                                     args.test_pattern or sequence > 0,
-                                    mask_ready if tracker is not None else None,
+                                    mask_ready if live_background and tracker is not None else None,
                                     tracked.people if tracked is not None else None)
             composite["transition"].value = transition
             composite_quad.render(moderngl.TRIANGLES, vertices=3)
@@ -476,6 +665,18 @@ def run(args):
                 output_texture.use(location=0)
                 status_texture.use(location=2)
                 preview["preview_size"].value = (fitted_width, fitted_height)
+                target_visible = (tracker is not None and transition_start is None and tracked is not None
+                                  and tracked.is_current(now) and tracked.people > 1
+                                  and tracked.target_center is not None)
+                preview["target_visible"].value = target_visible
+                if target_visible:
+                    target_x, target_y = tracked.target_center
+                    output_aspect = width / height
+                    camera_aspect = camera_texture.width / camera_texture.height
+                    preview["target_position"].value = (
+                        0.5 + (target_x - 0.5) / max(output_aspect / camera_aspect, 1.0),
+                        0.5 - (target_y - 0.5) / max(camera_aspect / output_aspect, 1.0),
+                    )
                 preview_quad.render(moderngl.TRIANGLES, vertices=3)
                 glfw.swap_buffers(window)
 
@@ -488,6 +689,10 @@ def run(args):
                 report = f"{width}x{height}@{fps} | {source} | output {rendered / elapsed:.1f} fps | missed {missed} | worst render loop {worst_ms:.1f} ms"
                 if sender is not None:
                     report += f" | Spout send errors {failed_sends}"
+                if tracked is not None and tracked.target_index is not None:
+                    report += f" | Target {tracked.target_index}/{tracked.people}"
+                if effects is not None and transition_start is None and effect_status:
+                    report += f" | {effect_status}"
                 glfw.set_window_title(window, f"VFXit Output | {status[0]} | {report}")
                 print(report, flush=True)
                 last_report = finished
@@ -496,6 +701,10 @@ def run(args):
             if args.seconds is not None and finished - start >= args.seconds:
                 break
     finally:
+        if hotkeys is not None:
+            hotkeys.close()
+        if effects is not None:
+            effects.close()
         if tracker is not None:
             tracker.close()
         if camera is not None:
@@ -510,17 +719,28 @@ def run(args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--camera", type=int, default=0, help="Windows webcam index")
+    parser.add_argument("--camera-backend", choices=("auto", "dshow", "msmf"), default="auto",
+                        help="Camera backend (use an explicit backend for a named camera selection)")
+    parser.add_argument("--camera-id", metavar="IDENTITY",
+                        help="Stable path: or name: value from the camera list")
     parser.add_argument("--resolution", choices=(720, 1080), type=int, default=1080)
     parser.add_argument("--fps", choices=(30, 60), type=int, default=60)
     parser.add_argument("--test-pattern", action="store_true", help="Use an animated GPU test pattern in place of the webcam")
     parser.add_argument("--preview-only", action="store_true", help="Run without a Spout sender")
     parser.add_argument("--live-background", action="store_true", help="Hide only the tracked person")
+    parser.add_argument("--background-blur", action="store_true", help="Start with AI background blur")
+    parser.add_argument("--eye-contact", action="store_true", help="Experiment with local gaze correction")
+    parser.add_argument("--reactions", action="store_true", help="Enable MemeMorph reaction overlays")
+    parser.add_argument("--global-hotkeys", action="store_true", help="Register Windows Ctrl+Alt hotkeys")
+    parser.add_argument("--control-stdin", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--pose-model", type=Path,
                         default=Path(__file__).resolve().parent / "models" / "pose_landmarker_lite.task",
                         help="MediaPipe Pose Landmarker model for webcam tracking")
     parser.add_argument("--flip-spout", action="store_true", help="Reverse the default vertical orientation of the Spout stream")
     parser.add_argument("--seconds", type=float, help="Exit after this many seconds (for smoke testing)")
     args = parser.parse_args()
+    if args.camera_id is not None and args.camera_backend == "auto":
+        parser.error("--camera-id requires --camera-backend dshow or msmf")
     if args.seconds is not None and args.seconds <= 0:
         parser.error("--seconds must be positive")
     try:

@@ -1,0 +1,2 @@
+-r requirements-live-background.txt
+Pillow>=10,<14

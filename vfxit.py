@@ -215,19 +215,31 @@ def draw_status_badge(label, accent):
 
 
 class Camera:
-    def __init__(self, index, width, height, fps):
+    def __init__(self, index, width, height, fps, backend="auto", identity=None):
         self.stop = Event()
         self.lock = Lock()
         self.latest = (0, None, 0.0, 0.0)
         self.error = None
-        self.worker = Thread(target=self.capture, args=(index, width, height, fps), daemon=True)
+        self.worker = Thread(target=self.capture, args=(index, width, height, fps, backend, identity), daemon=True)
         self.worker.start()
 
-    def capture(self, index, width, height, fps):
+    def capture(self, index, width, height, fps, backend="auto", identity=None):
+        from camera_devices import BACKENDS, resolve_camera
+
         device = None
         try:
-            for backend in (cv2.CAP_DSHOW, cv2.CAP_MSMF):
-                device = cv2.VideoCapture(index, backend)
+            description = f"webcam {index}"
+            if identity is not None:
+                selected = resolve_camera(backend, identity)
+                # The displayed index may have changed since camera detection.
+                index = selected.index
+                description = selected.name
+            if backend == "auto":
+                apis = (cv2.CAP_DSHOW, cv2.CAP_MSMF)
+            else:
+                apis = (BACKENDS[backend],)
+            for api in apis:
+                device = cv2.VideoCapture(index, api)
                 if device.isOpened():
                     device.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
                     device.set(cv2.CAP_PROP_FRAME_WIDTH, width)
@@ -237,11 +249,16 @@ class Camera:
                     if ok and frame is not None and frame.size:
                         break
                 device.release()
+                device = None
             else:
-                self.error = (f"No frames from webcam {index} via DirectShow or Media Foundation. "
-                              "Check Windows camera access, close other camera apps, or use --camera.")
+                if backend == "auto":
+                    method = "DirectShow or Media Foundation"
+                else:
+                    method = "DirectShow" if backend == "dshow" else "Media Foundation"
+                self.error = (f"No frames from {description} via {method}. "
+                              "Check Windows camera access, close other camera apps, or select a different camera.")
                 return
-            print(f"Webcam {index} via {device.getBackendName()}: "
+            print(f"Camera {description} via {device.getBackendName()}: "
                   f"{frame.shape[1]}x{frame.shape[0]}, driver reports "
                   f"{device.get(cv2.CAP_PROP_FPS):g} fps", flush=True)
             frames = 0
@@ -264,8 +281,8 @@ class Camera:
                     if not self.stop.is_set():
                         self.error = "Webcam stopped delivering frames. Check the connection and restart."
                     return
-        except cv2.error as error:
-            self.error = f"Webcam error: {error}"
+        except (cv2.error, RuntimeError, ValueError, KeyError) as error:
+            self.error = f"Camera error: {error}"
         finally:
             if device is not None:
                 device.release()
@@ -369,7 +386,9 @@ def run(args):
             sender.setAutoShare(False)
             sender.setCPUshare(False)
         if not args.test_pattern:
-            camera = Camera(args.camera, width, height, args.fps)
+            camera = Camera(args.camera, width, height, args.fps,
+                            backend=getattr(args, "camera_backend", "auto"),
+                            identity=getattr(args, "camera_id", None))
 
         def on_key(key_window, key, scancode, action, mods):
             nonlocal width, height, fps, transition_start, capture_at, empty_since, blur_enabled, visible_since, masked_sequence
@@ -700,6 +719,10 @@ def run(args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--camera", type=int, default=0, help="Windows webcam index")
+    parser.add_argument("--camera-backend", choices=("auto", "dshow", "msmf"), default="auto",
+                        help="Camera backend (use an explicit backend for a named camera selection)")
+    parser.add_argument("--camera-id", metavar="IDENTITY",
+                        help="Stable path: or name: value from the camera list")
     parser.add_argument("--resolution", choices=(720, 1080), type=int, default=1080)
     parser.add_argument("--fps", choices=(30, 60), type=int, default=60)
     parser.add_argument("--test-pattern", action="store_true", help="Use an animated GPU test pattern in place of the webcam")
@@ -716,6 +739,8 @@ def main():
     parser.add_argument("--flip-spout", action="store_true", help="Reverse the default vertical orientation of the Spout stream")
     parser.add_argument("--seconds", type=float, help="Exit after this many seconds (for smoke testing)")
     args = parser.parse_args()
+    if args.camera_id is not None and args.camera_backend == "auto":
+        parser.error("--camera-id requires --camera-backend dshow or msmf")
     if args.seconds is not None and args.seconds <= 0:
         parser.error("--seconds must be positive")
     try:

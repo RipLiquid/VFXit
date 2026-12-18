@@ -19,7 +19,7 @@ Invoke-WebRequest "$root/hand_landmarker/hand_landmarker/float16/latest/hand_lan
 .\.venv-studio\Scripts\python.exe studio.py
 ```
 
-Choose camera, resolution and effects in the desktop control panel and click **Start camera**. The separate preview window shows the outgoing feed with a local status badge and, when choosing from multiple people, a green target marker. Keep **Preview only** selected to test before using OBS. Stop the camera before changing startup options.
+The desktop control panel uses a GitHub-inspired dark theme. Pick a camera by its Windows device name (including virtual and phone camera devices if Windows lists them), choose resolution and effects, and click **Start camera**. **Refresh cameras** updates the list without opening any device. VFXit resolves the selected device again before capture and reports an error if it is unavailable rather than silently opening a different webcam. The separate preview window shows the outgoing feed with a local status badge and, when choosing from multiple people, a green target marker. Keep **Preview only** selected to test before using OBS. Stop the camera before changing startup options.
 
 Enable **AI person removal** and capture an empty room. Press **Tab** or select **Select next person** to change the target when multiple people are detected, then vanish to lock the selection. Unobstructed areas can gradually refresh in the saved plate; capture again after moving the camera. If the lock is lost or ambiguous, the saved room is shown. Return live and reselect before trying again. The tracker is based on geometry rather than personal identity and cannot guarantee separation of heavily overlapping people.
 

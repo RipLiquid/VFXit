@@ -16,7 +16,7 @@ Write-Host "Installing VFXit Studio to $destination"
 New-Item -ItemType Directory -Force -Path $destination | Out-Null
 $files = @(
     'vfxit.py', 'person_tracker.py', 'background_model.py', 'frame_effects.py',
-    'gaze_effect.py', 'global_hotkeys.py', 'studio.py',
+    'gaze_effect.py', 'global_hotkeys.py', 'camera_devices.py', 'studio.py',
     'requirements-live-background.txt', 'requirements-studio.txt',
     'requirements.txt', 'README.md'
 )
